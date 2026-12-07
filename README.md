@@ -63,12 +63,12 @@ flowchart TD
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 
-# 1. google-colab-cli 설치 (미설치 시)
+# 1. google-colab-cli + keyrings.alt 설치 (헤드리스 Linux에서 OAuth 토큰 영구 저장 필수)
 if ! command -v colab >/dev/null 2>&1; then
   if command -v uv >/dev/null 2>&1; then
-    uv tool install google-colab-cli
+    uv tool install --with keyrings.alt google-colab-cli
   else
-    pip install -U google-colab-cli
+    pip install -U google-colab-cli keyrings.alt
   fi
 fi
 
@@ -154,7 +154,36 @@ done
 '
 ```
 
-- **세션 이름 복구 규칙**: 만약 백엔드에 이름 없는 유령 G4(`unregistered` / `[?] gpu-g4-...`)가 잡힌 것이 `colab sessions`에서 보이면, `colab status` 및 로컬 `~/.config/colab-cli/sessions.json` 상태를 확인해 재연결하거나 기존 엔드포인트를 확인해 중복 과금을 막으십시오.
+- **세션 이름 복구 / 웹 런타임 → CLI 직통 인계(Adopt) 규칙 (실전 검증 완료)**:
+  - `colab new --gpu G4`의 `POST /tun/m/assign` 요청이 구글 프런트엔드 30초 제한으로 계속 `HTTP 503`을 반환하거나, 사용자(또는 브라우저 에이전트)가 **[colab.research.google.com](https://colab.research.google.com) 웹 화면에서 직접 G4를 연결**한 경우에도 브라우저를 거치지 않고 100% CLI 직통으로 인계받아 제어할 수 있습니다.
+  - 웹에서 G4가 연결되면 `colab sessions`에 `[?] gpu-g4-... | Hardware: G4` 형태로 뜨므로, 아래 스니펫으로 로컬 세션 명부(`sessions.json`)에 `h3-g4`로 등록(Adopt)한 뒤 즉시 `colab exec -s h3-g4 --timeout 0`으로 넘겨받으십시오:
+
+```bash
+# 웹에서 연결된 G4(또는 테스트 런타임)를 로컬 CLI 세션 'h3-g4'로 직통 인계(Adopt)
+~/.local/share/uv/tools/google-colab-cli/bin/python - << 'PYEOF'
+from colab_cli.common import state
+from colab_cli.state import SessionState
+
+assignments = state.client.list_assignments()
+g4_list = [a for a in assignments if a.accelerator.value == "G4"] or assignments
+assert g4_list, "서버에 활성화된 Colab 런타임이 없습니다."
+a = g4_list[0]
+s = SessionState(
+    name="h3-g4",
+    token=a.runtime_proxy_info.token,
+    url=a.runtime_proxy_info.url,
+    endpoint=a.endpoint,
+    token_expires_at=a.runtime_proxy_info.expires_at(),
+    variant=a.variant.name,
+    accelerator=a.accelerator.value,
+    machine_shape=a.machine_shape.name,
+)
+state.store.add(s)
+print("Adopted into CLI:", s.name, s.endpoint, s.accelerator)
+PYEOF
+
+colab sessions
+```
 
 ### 3.2 할당 직후 필수 하드웨어 검증 & Drive 마운트 & 사전 예열
 
