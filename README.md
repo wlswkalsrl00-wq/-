@@ -594,11 +594,31 @@ README.md 읽고 무인으로 끝까지 해.
 주제는 [해질녘 바닷가 기차역을 스쳐 지나가는 청춘 애니메이션 2컷]이고, G4 대기하면서 Flow 나노바나나 Pro 시안 뽑고 컨펌 묻지 말고 바로 FL2VA 768p 24fps 네이티브 오디오 영상으로 뽑아서 드라이브 백업 및 세션 회수해 줘. 끝나도 G4는 켜둔 채로 결과 보고해.
 ```
 
-### 8.2 G4 세션 최종 종료 오더 (사용자 명시 지시 시에만 실행)
+### 8.2 G4 유휴(Idle) 만료 방지 Keep-Alive 프로토콜 (필수)
 
-사용자가 `"이제 G4 꺼"`, `"코랩 세션 종료해"`라고 명시적으로 오더를 내렸을 때만 아래 명령으로 세션을 종료하고, 활성 세션이 `0`개인지 확인한 뒤 보고합니다.
+Colab 유료 GPU 런타임이라도 **약 60~90분 이상 아무 코드 실행(`colab exec`) 없이 유휴 상태로 방치되면 Colab 서버가 자동으로 런타임을 회수(`stale local session` 정리)** 합니다. G4 할당 직후(또는 렌더링 완료 후 대기 상태 전환 시) 반드시 [`scripts/keepalive_g4.sh`](scripts/keepalive_g4.sh) 백그라운드 데몬을 가동해 유휴 만료를 방지하십시오.
+
+- **동작 방식**:
+  1. `10분(600초)` 간격으로 `colab exec -s h3-g4`를 호출해 가벼운 Python 하트비트를 실행함으로써 Jupyter 커널 `last_activity` 타이머를 갱신합니다.
+  2. 일시적 소켓 끊김 시 `colab-cli`가 `~/.config/colab-cli/sessions.json`에서 세션을 지우는 문제를 `/tmp/colab_sessions_backup.json` 병합으로 자동 복구하고, 필요 시 `colab restart-kernel -s h3-g4`로 복원합니다(`start_new_session=True`로 실행 중인 백그라운드 렌더·ComfyUI·Drive 마운트는 유지됨).
+  3. 서버 측에서도 세션이 완전히 사라진 경우(`colab sessions` 미존재)에만 루프를 자동 종료합니다. *(단, Colab 정책상 최대 런타임 수명(보통 24시간) 도달이나 서버 점검 회수는 예외입니다.)*
 
 ```bash
+# 1. G4 할당 직후 Keep-Alive 데몬 시작 (600초 간격, IsDaemon: true 또는 nohup)
+chmod +x scripts/keepalive_g4.sh
+nohup bash scripts/keepalive_g4.sh h3-g4 600 >/dev/null 2>&1 &
+
+# 2. 동작 로그 확인
+tail -n 20 /tmp/keepalive_h3-g4.log
+```
+
+### 8.3 G4 세션 최종 종료 오더 (사용자 명시 지시 시에만 실행)
+
+사용자가 `"이제 G4 꺼"`, `"코랩 세션 종료해"`라고 명시적으로 오더를 내렸을 때만 Keep-Alive 데몬을 먼저 중지한 뒤 세션을 종료하고, 활성 세션이 `0`개인지 확인하여 보고합니다.
+
+```bash
+# Keep-Alive 데몬 종료 후 Colab 세션 종료
+if [ -f /tmp/keepalive_h3-g4.pid ]; then kill "$(cat /tmp/keepalive_h3-g4.pid)" 2>/dev/null || true; fi
 colab stop -s h3-g4
 colab sessions
 colab usage
